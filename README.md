@@ -1,4 +1,4 @@
-# Capstone Project  
+
 # Enterprise Software Support & Resolution Intelligence System
 *(SLO-Bound Autonomous Agentic AI System)*
 
