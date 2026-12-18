@@ -1,0 +1,34 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Relay · Guided live demo</title><style>*{box-sizing:border-box}body{margin:0;font:16px/1.5 system-ui;color:#f6faee;background:#18332a;display:flex;flex-direction:column;height:100vh}section{padding:14px 24px;display:flex;gap:22px;align-items:center}strong{color:#d5f786}p{margin:0;flex:1}button{background:#d5f786;border:0;padding:10px;border-radius:6px;cursor:pointer;font-weight:bold}iframe{background:white;border:0;flex:1;width:100%}</style></head><body><section><strong id="chapter">Relay live demo</strong><p id="caption">Follow a support operator from initial triage through human review in four minutes.</p><button id="next">Start walkthrough</button></section><iframe title="Live support console" src="/"></iframe><script>
+const frame=document.querySelector('iframe'),next=document.querySelector('button');
+const doc=()=>frame.contentDocument;
+async function find(selector){
+ for(let n=0;n<100;n++){const el=doc().querySelector(selector);if(el)return el;await new Promise(r=>setTimeout(r,60))}
+ throw Error('The console did not reach the expected screen.');
+}
+async function click(s){(await find(s)).click()}
+async function create(account,question){
+ await click('[data-act=new]');(await find('#customer')).value=account;(await find('#question')).value=question;
+ await click('#new button');await find('#follow');
+}
+const chapters=[
+ ['Workspace','The queue combines account ownership, case status and severity. The severity chart counts all tickets in the queue, including resolved cases.',async()=>{await find('.hero')}],
+ ['Documentation triage','A support operator submits an API rate-limit question for Alpha Corp. The response includes passages and page links from the supplied manuals.',()=>create(1,'How do I handle error 429?')],
+ ['Decision trace','Open the trace to inspect the classification, retrieval decision and confidence assessment behind the guidance.',async()=>{(await find('.turn details:last-child')).open=true}],
+ ['Incident validation','Beta Systems reports API failures. Its account record places it in the EU, where an unresolved critical alert changes the handoff decision.',async()=>{await click('[data-act=close]');await create(2,'Is there an incident affecting our API?');(await find('.turn details')).open=true}],
+ ['Human handoff','The escalation queue retains the conversation, cited pages, account snapshot and incident evidence for a reviewer.',async()=>{await click('[data-act=close]');await click('[data-page=Escalations]');await click('#items [data-ticket]')}],
+ ['Review ownership','The operator claims the escalation and records the investigation. The case stays open during human review.',async()=>{(await find('#note')).value='Investigating the regional alert with incident command.';await click('[value=claim]');await find('[value=resolve]')}],
+ ['Resolution evidence','The operator records a simulated recovery confirmation. The audit history retains the earlier critical classification.',async()=>{(await find('#note')).value='Demo recovery confirmed by incident command and customer validation.';await click('[value=resolve]');for(let n=0;n<100&&doc().querySelector('#follow');n++)await new Promise(r=>setTimeout(r,50));const entries=[...doc().querySelectorAll('details')];entries.at(-1).open=true}],
+ ['Observability','The dashboard now includes both guided cases. P95 measures local workflow execution time across saved turns.',async()=>{await click('[data-act=close]');await click('[data-page=Metrics]')}]
+];
+let index=0,timer;
+async function advance(){
+ clearTimeout(timer);next.disabled=true;
+ if(index===chapters.length){document.querySelector('#caption').textContent='Walkthrough complete. The temporary workspace is available for exploration.';next.hidden=true;return}
+ const [title,text,action]=chapters[index];document.querySelector('#chapter').textContent=title;
+ document.querySelector('#caption').textContent=text;
+ try{await action();index++;next.textContent=index===chapters.length?'Finish':'Next chapter';timer=setTimeout(advance,30000)}
+ catch(err){document.querySelector('#caption').textContent=err.message;next.textContent='Retry chapter'}
+ finally{next.disabled=false}
+}
+next.onclick=advance;
+</script></body></html>

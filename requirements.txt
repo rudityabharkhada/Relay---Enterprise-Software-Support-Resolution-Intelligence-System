@@ -1,0 +1,10 @@
+fastapi==0.139.0
+uvicorn==0.51.0
+psycopg[binary]==3.3.9
+Authlib==1.9.10
+httpx==0.28.1
+itsdangerous==2.2.0
+langgraph==1.2.24
+httpx2==2.16.2
+langfuse==5.2.0
+psycopg-pool==3.3.3
