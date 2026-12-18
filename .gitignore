@@ -1,0 +1,23 @@
+# Local database and SQLite transaction files
+*.sqlite3
+*.sqlite3-*
+*.sqlite
+*.sqlite-*
+*.db
+*.db-*
+
+# Credentials and local deployment settings
+.env
+.env.*
+!.env.example
+!.env.auth0.example
+.vercel/
+.relay-postgres/
+
+# Local development
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+node_modules/
+.DS_Store
