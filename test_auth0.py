@@ -41,6 +41,9 @@ class Auth0Tests(unittest.TestCase):
 
     def callback(self, **overrides):
         redirect = self.http.get("/auth/login")
+        return self.finish_login(redirect, **overrides)
+
+    def finish_login(self, redirect, **overrides):
         params = parse_qs(urlsplit(redirect.headers["location"]).query)
         self.assertEqual(params["code_challenge_method"], ["S256"])
         now = int(time.time())
@@ -50,6 +53,51 @@ class Auth0Tests(unittest.TestCase):
         with patch.object(self.provider.client, "fetch_access_token", new=AsyncMock(
                 return_value={"access_token": "fixture", "id_token": signed})):
             return self.http.get("/auth/callback", params={"code":"fixture","state":params["state"][0]})
+
+    def test_deployment_alias_moves_to_callback_host_before_login(self):
+        alias = "https://relay-deployment.example.org"
+        origin = "http://127.0.0.1:8765"
+        for path in ("/", "/auth/login"):
+            response = self.http.get(alias + path + "?next=https://other.example.org",
+                                     headers={"X-Forwarded-Host": "other.example.org"})
+            self.assertEqual(response.status_code, 303)
+            self.assertEqual(response.headers["location"], origin + path)
+            self.assertEqual(response.headers["cache-control"], "no-store")
+            self.assertNotIn("set-cookie", response.headers)
+        self.assertEqual(self.http.get(origin + "/").status_code, 200)
+        login = self.http.get(response.headers["location"])
+        self.assertEqual(login.status_code, 302)
+        self.assertIn("relay_oidc", login.cookies)
+        self.assertEqual(self.finish_login(login).status_code, 303)
+        self.assertEqual(self.http.get("/api/workspace").status_code, 200)
+
+    def test_stale_callback_does_not_discard_new_sign_in(self):
+        previous = self.http.get("/auth/login")
+        latest = self.http.get("/auth/login")
+        old_state = parse_qs(urlsplit(previous.headers["location"]).query)["state"][0]
+        with patch.object(self.provider.client, "fetch_access_token", new=AsyncMock()) as exchange:
+            stale = self.http.get("/auth/callback", params={"code":"old-fixture","state":old_state},
+                                  headers={"Accept":"text/html"})
+            exchange.assert_not_awaited()
+        self.assertEqual(stale.status_code, 401)
+        self.assertEqual(stale.headers["referrer-policy"], "no-referrer")
+        self.assertEqual(stale.headers["cache-control"], "no-store")
+        self.assertIn('href="/auth/login"', stale.text)
+        self.assertNotIn("old-fixture", stale.text)
+        self.assertNotIn(old_state, stale.text)
+        self.assertEqual(self.http.get("/api/workspace").status_code, 401)
+        self.assertEqual(self.finish_login(latest).status_code, 303)
+        self.assertNotIn("relay_oidc", self.http.cookies)
+        self.assertEqual(self.finish_login(latest).status_code, 401)
+
+    def test_cancelled_sign_in_only_consumes_matching_state(self):
+        login = self.http.get("/auth/login")
+        current = parse_qs(urlsplit(login.headers["location"]).query)["state"][0]
+        for state in ("unrelated", current):
+            denied = self.http.get("/auth/callback", params={"error": "access_denied", "state": state})
+            self.assertEqual(denied.status_code, 401)
+            self.assertEqual("relay_oidc" in self.http.cookies, state != current)
+        self.assertEqual(self.finish_login(login).status_code, 401)
 
     def test_login_scope_role_changes_and_logout(self):
         self.assertEqual(self.http.get("/api/config").json()["auth_mode"], "auth0")

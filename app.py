@@ -9,6 +9,7 @@ import logging
 import time
 from contextlib import asynccontextmanager
 from typing import Literal
+from urllib.parse import urlsplit
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from psycopg import OperationalError as PostgresOperationalError
@@ -41,6 +42,8 @@ app = FastAPI(title="Relay Support Operations", lifespan=lifespan)
 app.state.auth0 = configure(app)
 app.mount("/assets", StaticFiles(directory=ROOT/"static"), name="assets")
 
+AUTH_HEADERS = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
+
 @app.exception_handler(PostgresOperationalError)
 @app.exception_handler(sqlite3.OperationalError)
 async def storage_error(request,exc):
@@ -51,7 +54,7 @@ async def storage_error(request,exc):
             '<!doctype html><title>Relay sign-in</title><h1>Sign-in interrupted</h1>'
             '<p>Relay could not reach its database. Wait a moment, then '
             '<a href="/auth/login">start a new sign-in</a>.</p>',
-            status_code=503, headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"},
+            status_code=503, headers=AUTH_HEADERS,
         )
     return JSONResponse({"detail":"Storage temporarily unavailable. Please retry."},status_code=503,headers={"Retry-After":"2"})
 
@@ -117,8 +120,22 @@ def auth_mode(request):
         return "demo"
     return "password"
 
+def auth0_origin_redirect(request: Request, path: Literal["/", "/auth/login"]):
+    # The browser sends the OIDC cookie only to the host that started login.
+    # Switch hosts before setting it, using only the configured callback origin.
+    provider = request.app.state.auth0
+    if provider:
+        callback = urlsplit(provider.callback_url)
+        if request.url.netloc.lower() != callback.netloc.lower():
+            return RedirectResponse(callback._replace(path=path).geturl(), status_code=303, headers=AUTH_HEADERS)
+    return None
+
+
 @app.get("/")
-def index():
+def index(request: Request):
+    redirect = auth0_origin_redirect(request, "/")
+    if redirect:
+        return redirect
     return FileResponse(ROOT/"static/index.html", headers={"Cache-Control": "no-store"})
 
 @app.get("/api/config")
@@ -162,8 +179,13 @@ async def auth0_login(request: Request):
     provider = request.app.state.auth0
     if not provider:
         raise HTTPException(404)
+    redirect = auth0_origin_redirect(request, "/auth/login")
+    if redirect:
+        return redirect
     try:
-        return await provider.client.authorize_redirect(request, provider.callback_url, nonce=secrets.token_urlsafe(32))
+        response = await provider.client.authorize_redirect(request, provider.callback_url, nonce=secrets.token_urlsafe(32))
+        response.headers.update(AUTH_HEADERS)
+        return response
     except HTTPError:
         raise HTTPException(503, "Identity provider unavailable. Try again.") from None
 
@@ -176,15 +198,25 @@ async def auth0_callback(request: Request):
     try:
         token = await provider.client.authorize_access_token(request)
     except (OAuthError, JoseError, ValueError):
-        raise HTTPException(401, "Sign-in could not be verified. Start sign-in again.") from None
+        # Authlib consumes the matching state except on provider errors. An old
+        # callback must never clear a newer sign-in started in another tab.
+        if request.query_params.get("error") and request.query_params.get("state"):
+            await provider.client.framework.clear_state_data(request.session, request.query_params["state"])
+        if "text/html" in request.headers.get("accept", ""):
+            return HTMLResponse(
+                '<!doctype html><html lang="en"><meta name="viewport" content="width=device-width, initial-scale=1">'
+                '<title>Relay sign-in</title><main><h1>Sign-in interrupted</h1>'
+                '<p>Relay could not verify this sign-in. If you opened another tab, finish signing in there.</p>'
+                '<p><a href="/auth/login">Start a new sign-in</a> or <a href="/">return to Relay</a>.</p></main></html>',
+                status_code=401, headers=AUTH_HEADERS,
+            )
+        raise HTTPException(401, "Sign-in could not be verified. Start sign-in again.", headers=AUTH_HEADERS) from None
     except HTTPError:
-        raise HTTPException(503, "Identity provider unavailable. Start sign-in again.") from None
-    finally:
-        request.session.clear()
+        raise HTTPException(503, "Identity provider unavailable. Start sign-in again.", headers=AUTH_HEADERS) from None
     claims = token.get("userinfo") or {}
     if claims.get("iss") != provider.issuer or not claims.get("sub") or not token.get("id_token"):
         raise HTTPException(401, "Invalid sign-in identity")
-    response = RedirectResponse("/", status_code=303, headers={"Cache-Control": "no-store"})
+    response = RedirectResponse("/", status_code=303, headers=AUTH_HEADERS)
     with database() as db:
         identity = db.execute("SELECT role,customer_id FROM relay_identities WHERE issuer=? AND subject=?",
                               (provider.issuer, claims["sub"])).fetchone()
