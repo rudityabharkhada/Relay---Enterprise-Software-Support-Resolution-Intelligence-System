@@ -10,6 +10,7 @@ from urllib.parse import parse_qs, urlsplit
 from fastapi.testclient import TestClient
 from joserfc import jwt
 from joserfc.jwk import RSAKey
+from psycopg_pool import PoolTimeout
 
 from storage import database
 
@@ -26,6 +27,7 @@ class Auth0Tests(unittest.TestCase):
         spec = importlib.util.spec_from_file_location("relay_auth0_test_app", Path(__file__).with_name("app.py"))
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
+        self.module = module
         self.http = self.enterContext(TestClient(module.app, base_url="http://127.0.0.1:8765", follow_redirects=False))
         self.provider = module.app.state.auth0
         self.key = RSAKey.generate_key(2048)
@@ -86,6 +88,18 @@ class Auth0Tests(unittest.TestCase):
         self.assertEqual([a["customer_id"] for a in workspace["accounts"]], [1])
         self.assertTrue(all(t["customer_id"] == 1 for t in workspace["tickets"]))
         self.assertEqual(workspace["metrics"]["turns"], 0)
+
+    def test_pool_timeout_requires_new_sign_in(self):
+        with patch.object(self.module, "database", side_effect=PoolTimeout("private details")):
+            with self.assertLogs("relay", level="ERROR") as logs:
+                failed = self.callback()
+        self.assertEqual(failed.status_code, 503)
+        self.assertIn('href="/auth/login"', failed.text)
+        self.assertEqual(failed.headers["cache-control"], "no-store")
+        self.assertNotIn("relay", self.http.cookies)
+        self.assertNotIn("private details", failed.text + str(logs.output))
+        self.assertNotIn("code=", str(logs.output))
+        self.assertEqual(self.callback().status_code, 303)
 
     def test_invalid_identity_or_callback_denied(self):
         self.assertEqual(self.http.get("/auth/callback?code=fixture&state=unknown").status_code, 401)

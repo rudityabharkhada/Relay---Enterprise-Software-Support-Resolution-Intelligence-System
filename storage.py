@@ -35,6 +35,8 @@ def postgres_pool(target):
         if target not in _pools:
             _pools[target] = ConnectionPool(
                 target, min_size=1, max_size=8, timeout=15, max_idle=120,
+                # A suspended function can outlive the connection held by its pool.
+                check=ConnectionPool.check_connection,
                 kwargs={"row_factory": dict_row, "connect_timeout": 15, "prepare_threshold": None},
                 open=True,
             )

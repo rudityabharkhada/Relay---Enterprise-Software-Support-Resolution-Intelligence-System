@@ -10,7 +10,8 @@ import time
 from contextlib import asynccontextmanager
 from typing import Literal
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
-from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
+from psycopg import OperationalError as PostgresOperationalError
 from authlib.integrations.base_client.errors import OAuthError
 from joserfc.errors import JoseError
 from httpx2 import HTTPError
@@ -40,9 +41,18 @@ app = FastAPI(title="Relay Support Operations", lifespan=lifespan)
 app.state.auth0 = configure(app)
 app.mount("/assets", StaticFiles(directory=ROOT/"static"), name="assets")
 
+@app.exception_handler(PostgresOperationalError)
 @app.exception_handler(sqlite3.OperationalError)
 async def storage_error(request,exc):
     logging.getLogger("relay").error("Storage operation failed on %s (%s)",request.url.path,type(exc).__name__)
+    if request.url.path == "/auth/callback":
+        # The authorization code has already been exchanged. Never retry the callback.
+        return HTMLResponse(
+            '<!doctype html><title>Relay sign-in</title><h1>Sign-in interrupted</h1>'
+            '<p>Relay could not reach its database. Wait a moment, then '
+            '<a href="/auth/login">start a new sign-in</a>.</p>',
+            status_code=503, headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"},
+        )
     return JSONResponse({"detail":"Storage temporarily unavailable. Please retry."},status_code=503,headers={"Retry-After":"2"})
 
 class Login(BaseModel):
